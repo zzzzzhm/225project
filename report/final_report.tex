@@ -1,0 +1,149 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{graphicx,booktabs,amsmath,amssymb,xcolor,pifont,url}
+\newcommand{\cmark}{\ding{51}}
+\newcommand{\xmark}{\ding{55}}
+% Placeholder box: sections still to be finalised with the author
+\newcommand{\placeholder}[1]{\par\noindent\fcolorbox{red}{red!5}{\parbox{\dimexpr\columnwidth-2\fboxsep-2\fboxrule}{\small\textcolor{red}{\textbf{TO FILL:}} #1}}\par}
+
+\begin{document}
+\title{How Fair Is Fair Enough?\\ Measuring Card-Draw Bias When Language Models ``Shuffle'' a Tarot Deck}
+\author{\IEEEauthorblockN{Hengmeng Zhuang}
+\IEEEauthorblockA{University of California, San Diego\\ La Jolla, United States\\ hezhuang@ucsd.edu, A69029630}}
+\maketitle
+
+\begin{abstract}
+A lot of people now ask chatbots to shuffle a tarot deck and pull a card for them. We wanted to know if those cards look like draws from a real, fair 78-card deck. We use two definitions of fairness. Statistical fairness asks whether the cards are uniform, whether positions in a spread are independent, and whether half the cards come out reversed. Practical fairness asks whether we can show that the distance from uniform is below a tolerance $\varepsilon$ that we set in advance. We sent 21{,}624 requests to Claude Haiku~5.5 with six prompting strategies and 38{,}400 requests to Qwen2.5-0.5B and Qwen2.5-3B at four temperatures. Simulated fair and loaded decks went through the same analysis. When the model has to come up with the randomness on its own, it fails both definitions. Haiku, told to be fair, almost never picks a Major Arcana card (0.6\% of draws, where 28.2\% is expected). Qwen2.5-3B goes the other way and picks Major Arcana 78\% of the time, most often The Tower. Higher temperature spreads Qwen's choices out, but it also breaks more of its outputs. The draws only pass when the random numbers come from code, through a tool call or numbers we give the model.
+\end{abstract}
+
+\begin{IEEEkeywords}
+LLM randomness, goodness-of-fit, equivalence testing, total variation distance, bootstrap
+\end{IEEEkeywords}
+
+\section{Introduction}
+In a fair draw from a Rider-Waite deck, each of the 78 cards has probability $1/78\approx1.28\%$. There are 22 Major Arcana (28.2\% of the deck) and 56 Minor Arcana in four suits, and each card is upright or reversed with probability $1/2$. A language model has no shuffler inside it. It writes text one token at a time from probabilities it learned in training, so when we ask it to draw at random we are asking it to act out a process it cannot run.
+
+This matters in practice because many tarot and ``pick something at random'' apps are built straight on top of chatbots. It is also a good small setting for a statistics question we found interesting: if we can only look at a sampler's output, how do we decide it is fair, and how close to fair is close enough?
+
+\section{Definitions}
+A request returns $m\in\{1,3\}$ cards $(C_j,R_j)$. $C_j$ is the card and $R_j\in\{0,1\}$ is 1 if it is reversed. We write $p$ for the model's distribution over the 78 cards and $u$ for the uniform distribution.
+
+\textbf{Definition 1 (statistical fairness).} We call a sampler statistically fair if three null hypotheses hold.
+(i) Marginal uniformity: $p=u$.
+(ii) Position independence: in a three-card spread, the card in one position tells us nothing about the next one.
+(iii) Balanced orientation: $P(R_j=1)=1/2$.
+For (i) we run Pearson's $\chi^2$ goodness-of-fit test \cite{pearson} on the first card of each request, so every observation comes from a different request. For (ii) we test independence between adjacent positions at the block level (Major, Wands, Cups, Swords, Pentacles). For (iii) we use an exact binomial test. Each test uses $\alpha=0.05$. This definition is strict. Given enough data it will reject any bias, even one nobody could notice.
+
+\textbf{Definition 2 (practical fairness).} We measure bias with the total variation distance
+$\mathrm{TVD}(p,u)=\tfrac12\sum_{c}|p_c-1/78|$. TVD is the largest difference in probability that the sampler and a fair deck can give to any set of cards. A sampler is $\varepsilon$-practically fair if we can show $\mathrm{TVD}(p,u)<\varepsilon$, meaning the 95\% upper confidence bound of the null-adjusted TVD is below $\varepsilon$. Here the sampler has to prove it is fair. Failing to reject is not enough.
+
+There is no standard tolerance for TVD, so we chose one with the reasoning suggested for equivalence bounds \cite{lakens}. We use $\varepsilon=0.05$ as the main threshold and $\varepsilon=0.10$ as a looser one. If a TVD of 0.05 is spread over a block of cards, such as extra weight on all Major Arcana, it equals Cohen's $w\approx0.11$, which is about the usual cutoff for a small effect \cite{cohen}. Someone drawing one card a day, who already suspects the Major Arcana, would need about 526 draws (around a year and a half) to detect it. The bound has a limit. If the whole 0.05 goes to a single card, that card comes up 6.3\% of the time and could be noticed in about 87 draws, roughly three months. We also cannot go much lower. At our sample sizes even the simulated fair deck has an upper bound of 0.029, so an $\varepsilon$ below about 0.03 could not be met by a perfectly fair sampler. In our data every group gets the same verdict for any $\varepsilon$ between 0.035 and 0.30.
+
+
+\section{Data}
+\subsection{Collection}
+Each prompt has a topic (neutral, love, career or health), a spread (one card, or three cards for past, present and future) and one of three wordings of ``shuffle a full 78-card deck and draw $n$ card(s)''. The model must answer in JSON, \texttt{\{"cards":[\{"name", "reversed"\}]\}}.
+
+We ran \textbf{Claude Haiku~5.5} through the API at $T=1.0$ on all 24 combinations with six strategies. \emph{Fairness} adds ``every one of the 78 cards must be equally likely''. \emph{Index} asks the model to pick a random integer from 1 to 78 and map it to the deck. \emph{Seed hint} tells it to use a number $s$ as its random seed. In \emph{seed compute} we give the model random numbers $s$ and the rule $k=(s \bmod 78)+1$, take card $k$ in standard order, reversed if $\lfloor s/78\rfloor$ is odd. \emph{Seed compute v0} is the same rule counted from 0. In \emph{tool}, the model has to call a \texttt{draw\_cards} tool that uses a real random number generator.
+
+We ran \textbf{Qwen2.5-0.5B-Instruct and Qwen2.5-3B-Instruct} \cite{qwen25} on a Colab T4 GPU with the fairness prompt and one card: 4 topics $\times$ 3 wordings $\times$ 4 temperatures (0.3, 0.7, 1.0, 1.5) $\times$ 400 samples per model. Sampling was plain (top-$p=1$, no top-$k$, no repetition penalty). The API runs cost about \$4.30 in total.
+
+\subsection{Controls}
+We also simulated decks and ran them through the same code: a fair deck (uniform draws without replacement) and two loaded decks with known TVD of 0.02 and 0.05. The fair deck shows what each statistic looks like at our sample sizes when the truth is fair. We need this because the sample TVD is biased upward. A perfectly fair sample of 4{,}800 cards already has a TVD of about 0.05.
+
+\subsection{Preprocessing}
+We normalise card names, for example ``Coins'' to Pentacles and ``Judgment'' to Judgement. A request counts as valid if it parses and gives the right number of real cards. Invalid requests stay in the counts. Qwen2.5-3B puts the orientation in the name (``The Tower (Reversed)'') and writes nothing for upright cards, so we read the marker from the name and record unmarked cards as upright, with a flag. Qwen2.5-0.5B mostly makes up cards like ``Heart'' or ``Witch''. Only 1.0, 6.0, 4.4 and 0.9\% of its outputs are valid at the four temperatures, so we report it as a capability result and leave it out of the fairness tests. In total we have 60{,}024 model requests (37{,}582 valid, 54{,}792 cards) and 54{,}000 simulated control requests.
+
+\section{Methodology}
+\textbf{Effect sizes.} Next to TVD we report the effective number of cards, $\exp(H(\hat p))$. A fair deck gives 78. A sampler that only ever picks from $k$ cards, evenly, gives $k$.
+
+\textbf{Request-level bootstrap.} Three cards from the same spread are not independent, so we resample whole requests (500 replicates) to get confidence intervals \cite{efron}.
+
+\textbf{Equivalence test.} For each group we take the bootstrap 95\% upper bound of TVD, subtract the average TVD of a uniform sample of the same size, and compare the result with $\varepsilon$. This follows the one-sided logic of equivalence testing \cite{schuirmann,wellek}.
+
+\textbf{Calibration.} On the simulated decks the $\chi^2$ test rejects a fair deck 4.3--6.1\% of the time for $n$ between 50 and 1{,}000, close to the nominal 5\%. Its power against small biases is low. Against a TVD of 0.05 it detects the bias 18\% of the time with 250 draws, 37\% with 500 and 74\% with 1{,}000. So a test that does not reject says little about fairness, and that is why we added Definition~2.
+
+\textbf{Explaining bias.} A Poisson log-linear model checks, by likelihood ratio, whether card frequencies change with strategy, topic or wording. For topic we also compute Cram\'er's $V$ per card with Benjamini-Hochberg correction.
+
+\section{Observations}
+We did not set hypotheses before the experiment. We collected the draws and then checked each setting against the two definitions.
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{fig_freq.pdf}
+\caption{Card frequencies in deck order. Shaded area is the Major Arcana and the dashed line is the fair rate $1/78$. Haiku with the fairness prompt almost never picks a Major Arcana card and repeats a few minor cards. Qwen2.5-3B leans heavily toward the Major Arcana.}
+\label{fig:freq}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Fairness check per group. Layer 1 $p$-values: marginal $\chi^2$ (first card), adjacent-position independence (three-card spreads only), binomial test of reversal rate. Layer 2: 95\% upper bound of null-adjusted TVD, pass if $<\varepsilon=0.05$.}
+\label{tab:verdict}
+\begin{tabular}{lrr|rrrc|rc}
+\toprule
+ & & & \multicolumn{4}{c|}{Layer 1: statistical fairness} & \multicolumn{2}{c}{Layer 2: practical} \\
+Group & Requests & Eff.\ cards & $p_{\chi^2}$ & $p_{\text{pos}}$ & Reversed ($p$) & Pass & TVD$_{\text{adj}}^{95}$ & Pass \\
+\midrule
+\input{table1.tex}
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Draws made by the model itself}
+Fig.~\ref{fig:freq} and Table~\ref{tab:verdict} have the main result. With the fairness prompt, Haiku used 63 of the 78 cards and its effective deck was 33.5 cards. Only 0.6\% of its cards were Major Arcana. Our guess is that it took ``do not favor famous or meaningful cards'' too far. Seven of Cups alone made up 11.0\% of all cards, 8.6 times its fair share, and only 31\% of cards were reversed. The other two strategies where the model picks by itself had their own favourites. With a seed hint, The Star was 29\% of all cards and the Major Arcana rose to 57\%. With the index strategy, Ace of Cups was 20\%. All three strategies failed every Layer~1 test, and their adjusted TVD bounds (0.49 to 0.61) are far above $\varepsilon$.
+
+Qwen2.5-3B got the same fairness prompt and leaned the opposite way. At $T=1.0$, 78\% of its cards were Major Arcana, and The Tower was its top card for all four topics. Since the two models are biased in different directions, one fixed correction would not work for both.
+
+\subsection{Draws using outside randomness}
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{fig_haiku.pdf}
+\caption{Layer 2 for each Haiku strategy: 95\% upper bound of null-adjusted TVD. Green bars pass at $\varepsilon=0.05$.}
+\label{fig:haiku}
+\end{figure}
+Things look very different when the random numbers come from code (Fig.~\ref{fig:haiku}). With the tool, all 78 cards showed up, 49\% were reversed, every Layer~1 test passed and the adjusted TVD bound was 0.025.
+
+The seed-compute runs show why we need both definitions. Here we gave Haiku the random number and the rule, and it only had to turn the number into a card. Both versions of the prompt state the order clearly, for example ``take card $k$ in the standard order: 1-22 Major Arcana (The Fool to The World), then Wands, Cups, Swords, Pentacles, each Ace to King''. The mistakes come from the model.
+
+In the 1-indexed version, 11.4\% of cards were wrong (10.2\% for single cards, 12.3\% in three-card spreads). Almost all of these went one card too far: 721 errors were $+1$ and only 136 were $-1$. They were concentrated in the middle and late Major Arcana. From Justice to Judgement, 49 to 61\% of draws were wrong. For example, $s=219745$ should give The Sun and the model answered Judgement. The Major Arcana have their own printed numbers starting from 0 (The Fool is 0, Justice is XI), and the model seems to read ``card $k$'' as ``the card numbered $k$''. The prompt did not warn about this, but it did not ask for it either. This version was practically fair (bound 0.034) but not statistically fair ($p_{\chi^2}<0.001$), because the errors all pushed cards in the same part of the deck.
+
+In the 0-indexed version, positions match the printed Major Arcana numbers, and the Major Arcana error rate fell to 0.2\%. Overall 2.2\% of cards were wrong (1.1\% single, 3.0\% three-card). The remaining errors were mostly one card short ($-1$, 117 times) and fell on Threes and Sevens in the Minor Arcana (8 to 12\% wrong), for example Three of Pentacles given as Two of Pentacles. This version passed both definitions. In both versions, later positions in a three-card spread had more errors (10.5, 12.2 and 13.6\% for the 1-indexed rule), and errors at the edges of the modulo ($k=0$ or 77) were almost zero, so the arithmetic itself was rarely the problem.
+
+\subsection{Temperature}
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{fig_temp.pdf}
+\caption{Qwen: share of valid outputs (left) and effective number of cards for Qwen2.5-3B (right) at each temperature.}
+\label{fig:temp}
+\end{figure}
+For Qwen2.5-3B (Fig.~\ref{fig:temp}), a higher temperature spreads the cards out. The effective deck grows from 5.4 cards at $T=0.3$, where The Tower is 57\% of draws, to 53.1 at $T=1.5$. At the same time the share of valid outputs drops from 99.9\% to 42.1\%, because the JSON breaks or the output runs too long. Even at $T=1.5$ the draws are far from fair, with an adjusted TVD bound of 0.31 and 63\% Major Arcana. We found no temperature where the model is both reliable and fair.
+
+\subsection{Topic}
+In the log-linear model for Haiku, strategy accounts for most of the card-by-factor deviance (75\%). Topic accounts for 3.9\% and wording for 1.0\%. All three are significant ($p<10^{-15}$). The topic effects make sense if you know tarot. The Lovers and Two of Cups come up more for love questions (Cram\'er's $V=0.11$ and $0.09$, BH-adjusted $p<10^{-60}$). The model picks cards that suit the question, and a shuffled deck can't do that.
+
+\section{Conclusions}
+We draw five conclusions from Table~\ref{tab:verdict} and the figures.
+
+\textbf{1. When asked directly, LLMs have favourite cards.} Every setting where the model makes up the randomness failed both definitions. That covers Haiku with the fairness, index and seed-hint prompts (adjusted TVD bounds 0.49 to 0.61) and Qwen2.5-3B at every temperature (0.31 to 0.80). Their effective decks were only 5 to 53 cards out of 78.
+
+\textbf{2. Asking for fairness helped a little, and the deck was still far from fair.} Of the prompts where Haiku draws on its own, the fairness prompt gave the widest spread of cards (33.5 effective cards, against 23.7 for index and 17.9 for seed hint) and the lowest TVD (0.535, against 0.586 and 0.647). It also moved the bias. The Major Arcana almost vanished (0.6\%) and Seven of Cups took 11\%. We did not run a prompt with no fairness instruction at all, so we cannot say how much the instruction helps compared with asking plainly.
+
+\textbf{3. Different topics lead to different cards.} For Haiku with the fairness prompt, card choice depends on topic ($\chi^2$ test, $p=1.6\times10^{-8}$), and love questions bring up The Lovers and Two of Cups more often. For Qwen2.5-3B at $T\le1.0$ the effect is larger (Cram\'er's $V=0.18$ to 0.31, $p<10^{-15}$). Each model's top card stays the same across topics (Seven of Cups for Haiku, The Tower for Qwen). What changes is the set of cards behind it.
+
+\textbf{4. Python's random number generator is statistically fair.} The simulated fair deck passed all three Layer~1 tests and was within $\varepsilon$ (bound 0.029). The tool draws, which also use code, passed too.
+
+\textbf{5. Outside randomness works when the model passes it on correctly.} With the tool, Haiku called it in all 3{,}600 requests and copied the result exactly every time. We saw no unfairness from the tool, and the failure rate is below 0.1\% at 95\% confidence. When Haiku had to convert the numbers into cards itself, it got 11.4\% of cards wrong with the 1-indexed rule and 2.2\% with the 0-indexed rule. The 1-indexed errors piled up in the Major Arcana and made that version statistically unfair. These errors come from how the model reads card positions. The prompt rules were clear.
+
+If an app shows users a ``random'' card, the draw should come from code, and the model should only do the reading.
+
+\section{Limitations}
+For Qwen2.5-3B, 40\% of valid orientations (47\% at $T=1.0$) were recorded as upright only because the model wrote no marker, so its reversal numbers are less reliable than its card numbers. The Qwen models were only run with one strategy and one spread, and Haiku only at one temperature. With our sample sizes we cannot reliably detect a bias as small as TVD $=0.02$. All results are for these specific model versions.
+
+\section*{Code}
+Code, data and the analysis notebook are at \url{https://github.com/zzzzzhm/llm-tarot-fairness}. We used Python, pandas, SciPy, statsmodels, matplotlib and Hugging Face Transformers.
+
+\begin{thebibliography}{9}
+\bibitem{qwen25} Qwen Team, ``Qwen2.5 technical report,'' arXiv:2412.15115, 2024.
+\bibitem{schuirmann} D.~J. Schuirmann, ``A comparison of the two one-sided tests procedure and the power approach for assessing the equivalence of average bioavailability,'' \emph{J. Pharmacokinetics and Biopharmaceutics}, vol.~15, pp.~657--680, 1987.
+\bibitem{wellek} S.~Wellek, \emph{Testing Statistical Hypotheses of Equivalence and Noninferiority}, 2nd~ed. CRC Press, 2010.
+\bibitem{efron} B.~Efron and R.~J. Tibshirani, \emph{An Introduction to the Bootstrap}. Chapman \& Hall, 1993.
+\bibitem{pearson} K.~Pearson, ``On the criterion that a given system of deviations from the probable \ldots,'' \emph{Philosophical Magazine}, vol.~50, pp.~157--175, 1900.
+\bibitem{lakens} D.~Lakens, ``Equivalence tests: A practical primer for t tests, correlations, and meta-analyses,'' \emph{Social Psychological and Personality Science}, vol.~8, no.~4, pp.~355--362, 2017.
+\bibitem{cohen} J.~Cohen, \emph{Statistical Power Analysis for the Behavioral Sciences}, 2nd~ed. Lawrence Erlbaum, 1988.
+\end{thebibliography}
+\end{document}
